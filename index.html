@@ -39,7 +39,6 @@ label{display:inline-flex;align-items:center;gap:6px;min-height:40px;margin-righ
 </section>
 <footer>
 <div class="row"><button id="ble">Connect display</button><button id="go" class="main" disabled>Start ride</button></div>
-<label><input type="checkbox" id="showMap" checked> Route map on display</label>
 <label><input type="checkbox" id="demo"> Demo ride</label>
 <p id="msg" role="status">Display not connected</p>
 </footer>
@@ -73,7 +72,7 @@ async function search(){
     const res=await(await fetch(url)).json();
     $('list').replaceChildren(...res.map(r=>{
       const b=document.createElement('button');b.textContent=r.display_name;
-      b.onclick=()=>{$('list').style.display='none';setDest(+r.lat,+r.lon)};return b;
+      b.onclick=()=>{$('list').style.display='none';setDest(+r.lat,+r.lon,r.display_name.split(',')[0])};return b;
     }));
     $('list').style.display=res.length?'block':'none';
     say(res.length?'Pick a place':'No place found. Try another name');
@@ -82,7 +81,9 @@ async function search(){
 $('find').onclick=search;
 $('q').onkeydown=e=>{if(e.key==='Enter')search()};
 
-function setDest(lat,lon){
+let destName='';
+function setDest(lat,lon,name='Map pin'){
+  destName=name.replace(/[^\x20-\x7e]/g,'').slice(0,24);
   dest=[lat,lon];
   if(!pin)pin=L.circleMarker(dest,{radius:10,color:'#fff',fillColor:'#c62828',fillOpacity:1}).addTo(map);
   else pin.setLatLng(dest);
@@ -139,16 +140,6 @@ function turnName(st){
   return(m.startsWith('slight')?'SLIGHT_':m.startsWith('sharp')?'SHARP_':'TURN_')+side;
 }
 
-// route ahead as display pixels, heading up, rider at (64,90)
-function tftPath(){
-  const o=pointAt(s),h=xy(pointAt(s+25),o),a=Math.atan2(h[0],h[1]),out=[];
-  for(let i=0;i<24;i++){
-    const[x,y]=xy(pointAt(Math.min(route.total,s+i*9.5)),o);
-    out.push(Math.round(64+(x*Math.cos(a)-y*Math.sin(a))*.4),Math.round(90-(x*Math.sin(a)+y*Math.cos(a))*.4));
-  }
-  return out;
-}
-
 const ascii=t=>t.replace(/[^\x20-\x7e]/g,'').slice(0,30);
 const fmt=m=>m>=1000?(m/1000).toFixed(1)+' km':Math.round(m/5)*5+' m';
 const ICONS={TURN_LEFT:'↰',TURN_RIGHT:'↱',SHARP_LEFT:'↰',SHARP_RIGHT:'↱',SLIGHT_LEFT:'↖',SLIGHT_RIGHT:'↗',KEEP_LEFT:'↖',KEEP_RIGHT:'↗',MERGE_LEFT:'↖',MERGE_RIGHT:'↗',UTURN:'↶',ROUNDABOUT:'⟳',FORK:'Y',ARRIVE:'◉',STRAIGHT:'↑'};
@@ -172,7 +163,6 @@ function update(){
   $('road').textContent=next.name||man.replace('_',' ').toLowerCase();
   $('spd').textContent=Math.round(speed)+' km/h';$('left').textContent=fmt(rest)+' left';$('eta').textContent='ETA '+eta;
   const d={state:offCount>=3?'REROUTING':'ENROUTE',maneuver:man,distToManeuver:dist,road:ascii(next.name),remainDist:Math.round(rest),remainTime:time,eta,speed:Math.round(speed),phoneBattery:battery};
-  if($('showMap').checked)d.path=tftPath();
   return d;
 }
 
@@ -180,7 +170,8 @@ async function send(data){
   if(!chr||busy)return;busy=true;
   try{
     seq=Math.max(seq+1,Math.floor(Date.now()/1000));
-    const bytes=new TextEncoder().encode(JSON.stringify({v:1,seq,...data}));
+    const now=new Date(),tod=now.getHours()*3600+now.getMinutes()*60+now.getSeconds();
+    const bytes=new TextEncoder().encode(JSON.stringify({v:1,seq,tod,dest:destName,...data}));
     const n=Math.ceil(bytes.length/180);
     for(let i=0;i<n;i++)await chr.writeValueWithResponse(new Uint8Array([n,i,...bytes.slice(i*180,(i+1)*180)]));
   }catch(e){say('Send failed: '+e.message)}
