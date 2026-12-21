@@ -165,7 +165,7 @@ function update(){
   if(rest<25&&off<40){$('arrow').textContent='◉';$('dist').textContent='Arrived';return{state:'ARRIVED',maneuver:'ARRIVE',distToManeuver:0}}
   offCount=off>50?offCount+1:0;
   if(offCount>=3&&Date.now()-lastRoute>10000)getRoute(gps.p,false);
-  const next=route.steps.find((st,i)=>i>0&&st.at>s+5)||route.steps[route.steps.length-1];
+  const next=route.steps.find((st,i)=>i>0&&st.at>s+5&&turnName(st)!=='STRAIGHT')||route.steps[route.steps.length-1];
   const man=turnName(next),dist=Math.round(Math.max(0,next.at-s)/5)*5,time=Math.round(route.dur*rest/route.total);
   const eta=new Date(Date.now()+time*1000).toTimeString().slice(0,5);
   $('arrow').textContent=ICONS[man];$('dist').textContent=fmt(dist);
