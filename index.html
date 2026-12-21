@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bike Nav</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{color-scheme:light dark;--bg:#e9eef2;--ink:#14232e;--line:#c3d0d9;--go:#0a66c2;--dash:#14232e;--lit:#ffc247}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1a22;--ink:#e6eef3;--line:#2c404e;--go:#2f8ae0;--dash:#07111a}}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+header{display:flex;gap:8px;padding:calc(8px + env(safe-area-inset-top)) 10px 8px}
+input,button{font:inherit;min-height:48px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 14px}
+input[type=search]{flex:1;min-width:0}
+button{font-weight:600}button.main{background:var(--go);border-color:var(--go);color:#fff}
+button:disabled{opacity:.45}
+#map{flex:1;min-height:180px}
+#list{display:none;max-height:35%;overflow:auto;padding:0 10px}
+#list button{display:block;width:100%;text-align:left;margin:4px 0;padding:8px 12px;font-weight:400}
+#card{background:var(--dash);color:#fff;display:grid;grid-template-columns:64px 1fr;gap:0 12px;align-items:center;padding:10px 16px}
+#arrow{grid-row:span 2;font-size:56px;color:var(--lit);text-align:center}
+#dist{font-size:40px;font-weight:700;font-variant-numeric:tabular-nums}
+#road{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#info{grid-column:span 2;display:flex;justify-content:space-between;padding-top:6px;opacity:.85}
+footer{padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+label{display:inline-flex;align-items:center;gap:6px;min-height:40px;margin-right:16px}
+#msg{margin:6px 0 0;font-size:14px}
+</style></head><body>
+<header>
+<input type="search" id="q" placeholder="Where to?" aria-label="Destination">
+<button id="find">Search</button>
+</header>
+<div id="list"></div>
+<div id="map"></div>
+<section id="card">
+<div id="arrow">↑</div><div id="dist">--</div><div id="road">Search or tap the map to set a destination</div>
+<div id="info"><span id="spd">0 km/h</span><span id="left">-- km left</span><span id="eta">ETA --:--</span></div>
+</section>
+<footer>
+<div class="row"><button id="ble">Connect display</button><button id="go" class="main" disabled>Start ride</button></div>
+<label><input type="checkbox" id="showMap" checked> Route map on display</label>
+<label><input type="checkbox" id="demo"> Demo ride</label>
+<p id="msg" role="status">Display not connected</p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const SVC='6e400001-7a3c-4e8f-9b1a-2f1d6c8a0e01', CHR='6e400002-7a3c-4e8f-9b1a-2f1d6c8a0e01';
+const $=id=>document.getElementById(id), RAD=Math.PI/180;
+let dev,chr,busy=false,gps=null,dest=null,route=null,riding=false,s=0,seq=0,offCount=0,lastRoute=0,battery=100,wake,dot,pin,line;
+const say=t=>$('msg').textContent=t;
+
+const map=L.map('map').setView([18.5204,73.8567],13);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+map.on('click',e=>{if(!riding)setDest(e.latlng.lat,e.latlng.lng)});
+
+function mark(p){
+  if(!dot)dot=L.circleMarker(p,{radius:8,color:'#fff',fillColor:'#0a66c2',fillOpacity:1}).addTo(map);
+  else dot.setLatLng(p);
+}
+navigator.geolocation.watchPosition(g=>{
+  const first=!gps;
+  gps={p:[g.coords.latitude,g.coords.longitude],v:g.coords.speed||0,t:Date.now()};
+  if(!($('demo').checked&&riding)){mark(gps.p);if(first)map.setView(gps.p,16)}
+},e=>say('GPS error: '+e.message),{enableHighAccuracy:true,maximumAge:1000});
+if(navigator.getBattery)navigator.getBattery().then(b=>{const f=()=>battery=Math.round(b.level*100);f();b.onlevelchange=f});
+
+async function search(){
+  const q=$('q').value.trim();if(!q)return;
+  let url='https://nominatim.openstreetmap.org/search?format=json&limit=5&accept-language=en&q='+encodeURIComponent(q);
+  if(gps){const[a,o]=gps.p;url+=`&viewbox=${o-.3},${a+.3},${o+.3},${a-.3}`}
+  try{
+    const res=await(await fetch(url)).json();
+    $('list').replaceChildren(...res.map(r=>{
+      const b=document.createElement('button');b.textContent=r.display_name;
+      b.onclick=()=>{$('list').style.display='none';setDest(+r.lat,+r.lon)};return b;
+    }));
+    $('list').style.display=res.length?'block':'none';
+    say(res.length?'Pick a place':'No place found. Try another name');
+  }catch(e){say('Search failed. Check mobile data')}
+}
+$('find').onclick=search;
+$('q').onkeydown=e=>{if(e.key==='Enter')search()};
+
+function setDest(lat,lon){
+  dest=[lat,lon];
+  if(!pin)pin=L.circleMarker(dest,{radius:10,color:'#fff',fillColor:'#c62828',fillOpacity:1}).addTo(map);
+  else pin.setLatLng(dest);
+  getRoute(gps?gps.p:[map.getCenter().lat,map.getCenter().lng],true);
+}
+
+// metres east/north of point o
+const xy=(p,o)=>[(p[1]-o[1])*111320*Math.cos(o[0]*RAD),(p[0]-o[0])*110540];
+
+async function getRoute(from,fit){
+  lastRoute=Date.now();say('Getting route…');
+  try{
+    const u=`https://router.project-osrm.org/route/v1/driving/${from[1]},${from[0]};${dest[1]},${dest[0]}?overview=full&geometries=geojson&steps=true`;
+    const r=(await(await fetch(u)).json()).routes[0];
+    const pts=r.geometry.coordinates.map(c=>[c[1],c[0]]),cum=[0];
+    for(let i=1;i<pts.length;i++)cum[i]=cum[i-1]+Math.hypot(...xy(pts[i],pts[i-1]));
+    const total=cum[cum.length-1],k=total/(r.distance||1);let d=0;
+    const steps=r.legs[0].steps.map(st=>{const o={at:d*k,type:st.maneuver.type,mod:st.maneuver.modifier||'',name:st.name||''};d+=st.distance;return o});
+    route={pts,cum,total,steps,dur:r.duration};s=0;offCount=0;
+    if(line)line.remove();
+    line=L.polyline(pts,{color:'#0a66c2',weight:6}).addTo(map);
+    if(fit)map.fitBounds(line.getBounds(),{padding:[20,20]});
+    $('go').disabled=false;
+    say(`Route ready: ${(total/1000).toFixed(1)} km, about ${Math.round(r.duration/60)} min`);
+  }catch(e){say('No route. Check mobile data and try again')}
+}
+
+function pointAt(d){
+  const{pts,cum}=route;let i=1;
+  while(i<pts.length-1&&cum[i]<d)i++;
+  const t=Math.max(0,Math.min(1,(d-cum[i-1])/(cum[i]-cum[i-1]||1)));
+  return[0,1].map(j=>pts[i-1][j]+(pts[i][j]-pts[i-1][j])*t);
+}
+// nearest point on the route: distance along it, and distance off it
+function project(p){
+  let best={s:0,off:1e9};
+  for(let i=1;i<route.pts.length;i++){
+    const a=xy(route.pts[i-1],p),b=xy(route.pts[i],p),dx=b[0]-a[0],dy=b[1]-a[1];
+    const t=Math.max(0,Math.min(1,-(a[0]*dx+a[1]*dy)/(dx*dx+dy*dy||1)));
+    const off=Math.hypot(a[0]+dx*t,a[1]+dy*t);
+    if(off<best.off)best={off,s:route.cum[i-1]+t*(route.cum[i]-route.cum[i-1])};
+  }
+  return best;
+}
+
+function turnName(st){
+  const m=st.mod,side=m.includes('left')?'LEFT':m.includes('right')?'RIGHT':'';
+  if(st.type==='arrive')return'ARRIVE';
+  if(/roundabout|rotary/.test(st.type))return'ROUNDABOUT';
+  if(m==='uturn')return'UTURN';
+  if(st.type==='fork')return side?'KEEP_'+side:'FORK';
+  if(!side)return'STRAIGHT';
+  if(st.type==='merge')return'MERGE_'+side;
+  return(m.startsWith('slight')?'SLIGHT_':m.startsWith('sharp')?'SHARP_':'TURN_')+side;
+}
+
+// route ahead as display pixels, heading up, rider at (64,90)
+function tftPath(){
+  const o=pointAt(s),h=xy(pointAt(s+25),o),a=Math.atan2(h[0],h[1]),out=[];
+  for(let i=0;i<24;i++){
+    const[x,y]=xy(pointAt(Math.min(route.total,s+i*9.5)),o);
+    out.push(Math.round(64+(x*Math.cos(a)-y*Math.sin(a))*.4),Math.round(90-(x*Math.sin(a)+y*Math.cos(a))*.4));
+  }
+  return out;
+}
+
+const ascii=t=>t.replace(/[^\x20-\x7e]/g,'').slice(0,30);
+const fmt=m=>m>=1000?(m/1000).toFixed(1)+' km':Math.round(m/5)*5+' m';
+const ICONS={TURN_LEFT:'↰',TURN_RIGHT:'↱',SHARP_LEFT:'↰',SHARP_RIGHT:'↱',SLIGHT_LEFT:'↖',SLIGHT_RIGHT:'↗',KEEP_LEFT:'↖',KEEP_RIGHT:'↗',MERGE_LEFT:'↖',MERGE_RIGHT:'↗',UTURN:'↶',ROUNDABOUT:'⟳',FORK:'Y',ARRIVE:'◉',STRAIGHT:'↑'};
+
+function update(){
+  if(!riding||!route)return{state:'IDLE'};
+  const demo=$('demo').checked;let speed=0,off=0;
+  if(demo){s=Math.min(route.total,s+8.3);speed=30;const p=pointAt(s);mark(p);map.panTo(p)}
+  else{
+    if(!gps||Date.now()-gps.t>10000){$('road').textContent='Waiting for GPS';return{state:'ENROUTE',flags:{gpsLost:true}}}
+    const r=project(gps.p);s=r.s;off=r.off;speed=gps.v*3.6;map.panTo(gps.p);
+  }
+  const rest=route.total-s;
+  if(rest<25&&off<40){$('arrow').textContent='◉';$('dist').textContent='Arrived';return{state:'ARRIVED',maneuver:'ARRIVE',distToManeuver:0}}
+  offCount=off>50?offCount+1:0;
+  if(offCount>=3&&Date.now()-lastRoute>10000)getRoute(gps.p,false);
+  const next=route.steps.find((st,i)=>i>0&&st.at>s+5)||route.steps[route.steps.length-1];
+  const man=turnName(next),dist=Math.round(Math.max(0,next.at-s)/5)*5,time=Math.round(route.dur*rest/route.total);
+  const eta=new Date(Date.now()+time*1000).toTimeString().slice(0,5);
+  $('arrow').textContent=ICONS[man];$('dist').textContent=fmt(dist);
+  $('road').textContent=next.name||man.replace('_',' ').toLowerCase();
+  $('spd').textContent=Math.round(speed)+' km/h';$('left').textContent=fmt(rest)+' left';$('eta').textContent='ETA '+eta;
+  const d={state:offCount>=3?'REROUTING':'ENROUTE',maneuver:man,distToManeuver:dist,road:ascii(next.name),remainDist:Math.round(rest),remainTime:time,eta,speed:Math.round(speed),phoneBattery:battery};
+  if($('showMap').checked)d.path=tftPath();
+  return d;
+}
+
+async function send(data){
+  if(!chr||busy)return;busy=true;
+  try{
+    seq=Math.max(seq+1,Math.floor(Date.now()/1000));
+    const bytes=new TextEncoder().encode(JSON.stringify({v:1,seq,...data}));
+    const n=Math.ceil(bytes.length/180);
+    for(let i=0;i<n;i++)await chr.writeValueWithResponse(new Uint8Array([n,i,...bytes.slice(i*180,(i+1)*180)]));
+  }catch(e){say('Send failed: '+e.message)}
+  busy=false;
+}
+setInterval(()=>send(update()),1000);
+
+async function link(){
+  const server=await dev.gatt.connect();
+  chr=await(await server.getPrimaryService(SVC)).getCharacteristic(CHR);
+  say('Display connected');$('ble').textContent='Connected';
+}
+async function lost(){
+  chr=null;$('ble').textContent='Connect display';say('Display lost. Reconnecting…');
+  for(let i=0;i<20&&!chr;i++){
+    await new Promise(r=>setTimeout(r,3000));
+    try{if(!chr)await link()}catch(e){}
+  }
+  if(!chr)say('Could not reconnect. Tap Connect display');
+}
+$('ble').onclick=async()=>{
+  if(chr)return;
+  if(!navigator.bluetooth)return say('Open this page in Chrome on Android, over https');
+  try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
+    dev.ongattserverdisconnected=lost;await link();
+  }catch(e){say('Not connected: '+e.message)}
+};
+
+const keepAwake=async()=>{try{wake=await navigator.wakeLock.request('screen')}catch(e){}};
+document.addEventListener('visibilitychange',()=>{if(riding&&!document.hidden)keepAwake()});
+$('go').onclick=async()=>{
+  riding=!riding;$('go').textContent=riding?'Stop ride':'Start ride';
+  if(riding){if($('demo').checked)s=0;else if(gps)await getRoute(gps.p,false);keepAwake();map.setZoom(17)}
+  else if(wake)wake.release();
+};
+</script></body></html>
